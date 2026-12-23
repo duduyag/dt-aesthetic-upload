@@ -17,10 +17,10 @@
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { margin:0; font:16px/1.45 -apple-system, system-ui, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--txt);
          padding:calc(env(safe-area-inset-top) + 10px) 16px calc(env(safe-area-inset-bottom) + 20px); }
-  header { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
-  header img { width:44px; height:44px; border-radius:10px; }
-  header .t { flex:1; } header h1 { margin:0; font-size:19px; letter-spacing:.5px; }
-  header small { color:var(--gold); font-size:12px; letter-spacing:1.5px; }
+  header { display:flex; flex-direction:column; align-items:center; text-align:center; gap:6px; margin-bottom:14px; }
+  header img { width:56px; height:56px; border-radius:12px; }
+  header h1 { margin:0; font-size:21px; letter-spacing:.5px; }
+  header small { color:var(--gold); font-size:13px; letter-spacing:1.5px; display:block; margin-top:2px; }
   .pill { font-size:12px; padding:5px 10px; border-radius:99px; background:var(--card); color:var(--mut); display:flex; gap:6px; align-items:center; white-space:nowrap; }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--wait); }
   .pill.on .dot { background:var(--ok); } .pill.off .dot { background:var(--bad); }
@@ -28,9 +28,10 @@
   label { font-size:13px; color:var(--mut); display:block; margin-bottom:6px; }
   input[type=text], input[type=url] { width:100%; padding:13px 14px; border-radius:12px; border:1px solid #3a3a3a; background:#111; color:var(--txt); font-size:18px; }
   input:focus { outline:2px solid var(--gold); border-color:transparent; }
-  .patient { display:flex; align-items:center; gap:10px; }
-  .patient .name { flex:1; font-size:22px; font-weight:700; color:var(--gold2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .link { background:none; border:1px solid #3a3a3a; color:var(--txt); border-radius:10px; padding:8px 12px; font-size:14px; }
+  #curCard { text-align:center; }
+  .patient { display:flex; flex-direction:column; align-items:center; gap:10px; }
+  .patient .name { max-width:100%; font-size:22px; font-weight:700; color:var(--gold2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .link { background:none; border:1px solid var(--gold); color:var(--gold2); border-radius:10px; padding:8px 26px; font-size:15px; font-weight:600; }
   .btns { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
   .big { display:flex; flex-direction:column; align-items:center; gap:6px; padding:20px 8px; border:0; border-radius:16px; font-size:17px; font-weight:600;
          background:linear-gradient(160deg, var(--gold2), var(--gold)); color:#1a1408; }
@@ -50,7 +51,7 @@
   .item.done .bar i { background:var(--ok); } .item.err .bar i { background:var(--bad); }
   .msg { text-align:center; color:var(--mut); padding:20px; font-size:14px; }
   .warn { background:#3b1d1d; color:#fecaca; padding:12px; border-radius:12px; font-size:14px; margin-bottom:12px; display:none; }
-  .acct { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--mut); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 12px; margin-bottom:12px; }
+  .acct { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:2px; font-size:13px; color:var(--mut); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 12px; margin-bottom:12px; }
   .acct b { color:var(--txt); font-weight:600; direction:ltr; unicode-bidi:isolate; }
   .hidden { display:none !important; }
   .save { width:100%; margin-top:12px; padding:13px; border:0; border-radius:12px; background:var(--gold); color:#1a1408; font-size:17px; font-weight:600; }
@@ -65,7 +66,7 @@
 
 <div class="acct">
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-  <span>הקבצים נשמרים בחשבון <b>dududent@gmail.com</b></span>
+  <span>הקבצים נשמרים בחשבון</span><b>dududent@gmail.com</b>
 </div>
 
 <div id="warn" class="warn"></div>
@@ -89,7 +90,7 @@
 
   <div class="card hidden" id="curCard">
     <label>מצלם עבור</label>
-    <div class="patient"><div class="name" id="curName"></div><button class="link" id="pChange">החלף מטופל</button></div>
+    <div class="patient"><div class="name" id="curName"></div><button class="link" id="pChange">חדש</button></div>
   </div>
 
   <div class="btns">
@@ -168,7 +169,8 @@
   }
   loadPatients();
 
-  let patient = localStorage.getItem('dt_patient') || '';
+  let patient = '';   // always start with an empty name
+  localStorage.removeItem('dt_patient');
   function showPatient() {
     const has = !!patient;
     $('pickCard').classList.toggle('hidden', has);
@@ -179,11 +181,11 @@
   $('pOk').onclick = () => {
     const v = $('pname').value.replace(/\s+/g, ' ').trim();
     if (v.length < 2) { $('pname').focus(); return; }
-    patient = v; localStorage.setItem('dt_patient', v); showPatient();
+    patient = v; showPatient();
   };
   $('pname').addEventListener('keydown', e => { if (e.key === 'Enter') $('pOk').click(); });
   $('pChange').onclick = () => {
-    patient = ''; localStorage.removeItem('dt_patient');
+    patient = '';
     $('pname').value = ''; showPatient(); loadPatients(); $('pname').focus();
   };
   showPatient();
