@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DT Aesthetic">
+<meta name="theme-color" content="#141414">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<title>DT Aesthetic</title>
+<style>
+  :root { --gold:#c9a54a; --gold2:#e6c873; --bg:#121212; --card:#1d1d1d; --line:#2e2e2e; --txt:#f2efe8; --mut:#9a958a; --ok:#4ade80; --bad:#f87171; --wait:#fbbf24; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font:16px/1.45 -apple-system, system-ui, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--txt);
+         padding:calc(env(safe-area-inset-top) + 10px) 16px calc(env(safe-area-inset-bottom) + 20px); }
+  header { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+  header img { width:44px; height:44px; border-radius:10px; }
+  header .t { flex:1; } header h1 { margin:0; font-size:19px; letter-spacing:.5px; }
+  header small { color:var(--gold); font-size:12px; letter-spacing:1.5px; }
+  .pill { font-size:12px; padding:5px 10px; border-radius:99px; background:var(--card); color:var(--mut); display:flex; gap:6px; align-items:center; white-space:nowrap; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--wait); }
+  .pill.on .dot { background:var(--ok); } .pill.off .dot { background:var(--bad); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:12px; }
+  label { font-size:13px; color:var(--mut); display:block; margin-bottom:6px; }
+  input[type=text], input[type=url] { width:100%; padding:13px 14px; border-radius:12px; border:1px solid #3a3a3a; background:#111; color:var(--txt); font-size:18px; }
+  input:focus { outline:2px solid var(--gold); border-color:transparent; }
+  .patient { display:flex; align-items:center; gap:10px; }
+  .patient .name { flex:1; font-size:22px; font-weight:700; color:var(--gold2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .link { background:none; border:1px solid #3a3a3a; color:var(--txt); border-radius:10px; padding:8px 12px; font-size:14px; }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
+  .big { display:flex; flex-direction:column; align-items:center; gap:6px; padding:20px 8px; border:0; border-radius:16px; font-size:17px; font-weight:600;
+         background:linear-gradient(160deg, var(--gold2), var(--gold)); color:#1a1408; }
+  .big:active { transform:scale(.97); } .big:disabled { opacity:.35; }
+  .lib { width:100%; padding:13px; border-radius:14px; border:1px solid #3a3a3a; background:transparent; color:var(--txt); font-size:16px; }
+  .lib:disabled { opacity:.35; }
+  input[type=file] { display:none; }
+  .stats { display:flex; justify-content:space-between; color:var(--mut); font-size:13px; margin:16px 2px 8px; }
+  .list { display:flex; flex-direction:column; gap:8px; }
+  .item { display:flex; gap:10px; align-items:center; background:var(--card); border-radius:12px; padding:8px; }
+  .thumb { width:58px; height:58px; border-radius:8px; object-fit:cover; background:#000; flex:none; display:flex; align-items:center; justify-content:center; font-size:24px; }
+  .meta { flex:1; min-width:0; }
+  .meta b { display:block; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .meta span { font-size:12px; color:var(--mut); }
+  .bar { height:5px; background:#333; border-radius:3px; margin-top:6px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:var(--gold); transition:width .3s; }
+  .item.done .bar i { background:var(--ok); } .item.err .bar i { background:var(--bad); }
+  .msg { text-align:center; color:var(--mut); padding:20px; font-size:14px; }
+  .warn { background:#3b1d1d; color:#fecaca; padding:12px; border-radius:12px; font-size:14px; margin-bottom:12px; display:none; }
+  .hidden { display:none !important; }
+  .save { width:100%; margin-top:12px; padding:13px; border:0; border-radius:12px; background:var(--gold); color:#1a1408; font-size:17px; font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <img src="apple-touch-icon.png" alt="">
+  <div class="t"><h1>DT Aesthetic</h1><small>העלאת תמונות מטופלים</small></div>
+  <div id="status" class="pill"><span class="dot"></span><span id="statusTxt">מתחבר…</span></div>
+</header>
+
+<div id="warn" class="warn"></div>
+
+<!-- first-time setup (only if the setup link wasn't used) -->
+<div id="setup" class="card hidden">
+  <label>כתובת השרת (Web app URL)</label>
+  <input id="sUrl" type="url" dir="ltr" placeholder="https://script.google.com/macros/s/…/exec">
+  <label style="margin-top:10px">מפתח גישה</label>
+  <input id="sKey" type="text" dir="ltr" autocomplete="off">
+  <button class="save" id="sSave">שמור</button>
+</div>
+
+<div id="main" class="hidden">
+  <div class="card" id="pickCard">
+    <label for="pname">שם המטופל/ת</label>
+    <input id="pname" type="text" list="plist" placeholder="הקלד שם מלא" autocomplete="off" enterkeyhint="done">
+    <datalist id="plist"></datalist>
+    <button class="save" id="pOk">המשך</button>
+  </div>
+
+  <div class="card hidden" id="curCard">
+    <label>מצלם עבור</label>
+    <div class="patient"><div class="name" id="curName"></div><button class="link" id="pChange">החלף מטופל</button></div>
+  </div>
+
+  <div class="btns">
+    <button class="big" id="photoBtn" disabled>
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      צלם תמונה
+    </button>
+    <button class="big" id="videoBtn" disabled>
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="5" width="15" height="14" rx="2"/><path d="M23 7l-7 5 7 5z"/></svg>
+      צלם וידאו
+    </button>
+  </div>
+  <button class="lib" id="libBtn" disabled>העלה מהגלריה</button>
+  <input id="camPhoto" type="file" accept="image/*" capture="environment">
+  <input id="camVideo" type="file" accept="video/*" capture="environment">
+  <input id="pick" type="file" accept="image/*,video/*" multiple>
+
+  <div class="stats"><span id="count">0 נשלחו</span><span id="pending"></span></div>
+  <div class="list" id="list"></div>
+  <div class="msg" id="empty">התמונות והסרטונים נשמרים ב-Google Drive בתיקיית המטופל/ת.</div>
+</div>
+
+<script>
+(() => {
+  const CHUNK = 8 * 1024 * 1024;           // must be a multiple of 256 KB
+  const $ = id => document.getElementById(id);
+
+  // ---------- config (from setup link ?s=…&k=…) ----------
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('s')) localStorage.setItem('dt_s', qs.get('s'));
+  if (qs.get('k')) localStorage.setItem('dt_k', qs.get('k'));
+  let S = localStorage.getItem('dt_s') || '', K = localStorage.getItem('dt_k') || '';
+
+  function warn(t) { $('warn').textContent = t || ''; $('warn').style.display = t ? 'block' : 'none'; }
+  function setStatus(cls, txt) { $('status').className = 'pill ' + cls; $('statusTxt').textContent = txt; }
+
+  async function api(action, extra = {}) {
+    const r = await fetch(S, { method: 'POST', body: JSON.stringify(Object.assign({ action, key: K }, extra)) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'error');
+    return j;
+  }
+
+  if (!S || !K) {
+    $('setup').classList.remove('hidden');
+    $('sSave').onclick = () => {
+      S = $('sUrl').value.trim(); K = $('sKey').value.trim();
+      if (!S || !K) return;
+      localStorage.setItem('dt_s', S); localStorage.setItem('dt_k', K); location.reload();
+    };
+    setStatus('off', 'לא מוגדר');
+    return;
+  }
+  $('main').classList.remove('hidden');
+
+  // ---------- connection ----------
+  let online = false;
+  async function ping() {
+    try { await api('ping'); online = true; setStatus('on', 'מחובר'); warn(''); pump(); }
+    catch (e) {
+      online = false;
+      if (String(e.message).includes('bad key')) { setStatus('off', 'מפתח שגוי'); warn('הקישור אינו תקף יותר. פתחו את קישור ההגדרה החדש.'); }
+      else setStatus('off', 'אין חיבור');
+    }
+  }
+  ping(); setInterval(ping, 15000);
+  window.addEventListener('online', ping);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
+
+  // ---------- patient ----------
+  async function loadPatients() {
+    try {
+      const j = await api('patients');
+      $('plist').innerHTML = j.patients.map(p => `<option value="${p.replace(/"/g, '&quot;')}">`).join('');
+    } catch {}
+  }
+  loadPatients();
+
+  let patient = localStorage.getItem('dt_patient') || '';
+  function showPatient() {
+    const has = !!patient;
+    $('pickCard').classList.toggle('hidden', has);
+    $('curCard').classList.toggle('hidden', !has);
+    $('curName').textContent = patient;
+    ['photoBtn', 'videoBtn', 'libBtn'].forEach(id => $(id).disabled = !has);
+  }
+  $('pOk').onclick = () => {
+    const v = $('pname').value.replace(/\s+/g, ' ').trim();
+    if (v.length < 2) { $('pname').focus(); return; }
+    patient = v; localStorage.setItem('dt_patient', v); showPatient();
+  };
+  $('pname').addEventListener('keydown', e => { if (e.key === 'Enter') $('pOk').click(); });
+  $('pChange').onclick = () => {
+    patient = ''; localStorage.removeItem('dt_patient');
+    $('pname').value = ''; showPatient(); loadPatients(); $('pname').focus();
+  };
+  showPatient();
+
+  // ---------- capture ----------
+  $('photoBtn').onclick = () => $('camPhoto').click();
+  $('videoBtn').onclick = () => $('camVideo').click();
+  $('libBtn').onclick = () => $('pick').click();
+  for (const id of ['camPhoto', 'camVideo', 'pick'])
+    $(id).onchange = e => { add([...e.target.files], id !== 'pick'); e.target.value = ''; };
+
+  // ---------- persistent queue (IndexedDB) ----------
+  let db;
+  const dbReady = new Promise(res => {
+    const r = indexedDB.open('dt-upload', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('jobs', { keyPath: 'id' });
+    r.onsuccess = () => { db = r.result; res(); };
+    r.onerror = () => res();
+  });
+  const tx = (mode, fn) => new Promise(res => {
+    if (!db) return res();
+    const t = db.transaction('jobs', mode); const s = t.objectStore('jobs');
+    const out = fn(s); t.oncomplete = () => res(out && out.result); t.onerror = () => res();
+  });
+  const saveJob = j => tx('readwrite', s => s.put(j.rec));
+  const dropJob = j => tx('readwrite', s => s.delete(j.rec.id));
+
+  const queue = []; let busy = false, sent = 0, lock = null;
+
+  function extOf(file) {
+    const m = (file.name || '').match(/\.([a-z0-9]{2,5})$/i);
+    if (m) return m[1].toLowerCase();
+    const t = file.type || '';
+    return ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'video/quicktime': 'mov', 'video/mp4': 'mp4' })[t] || (t.split('/')[1] || 'bin');
+  }
+
+  function render(job) {
+    const el = document.createElement('div'); el.className = 'item';
+    const isVid = (job.rec.mime || '').startsWith('video/');
+    let th;
+    if (isVid) { th = document.createElement('div'); th.className = 'thumb'; th.textContent = '🎬'; }
+    else { th = document.createElement('img'); th.className = 'thumb'; th.src = URL.createObjectURL(job.rec.blob); }
+    const meta = document.createElement('div'); meta.className = 'meta';
+    meta.innerHTML = `<b></b><span></span><div class="bar"><i></i></div>`;
+    meta.querySelector('b').textContent = job.rec.patient;
+    el.append(th, meta);
+    $('list').prepend(el); $('empty').style.display = 'none';
+    job.el = el; job.txt = meta.querySelector('span'); job.bar = meta.querySelector('i');
+    setJob(job, 'ממתין', 0);
+  }
+  function setJob(job, text, pct, cls) {
+    job.txt.textContent = text + ' · ' + (job.rec.blob.size / 1048576).toFixed(1) + ' MB';
+    job.bar.style.width = Math.round(pct * 100) + '%';
+    job.el.className = 'item' + (cls ? ' ' + cls : '');
+  }
+  function updPending() { $('pending').textContent = queue.length ? queue.length + ' בהמתנה' : ''; }
+
+  async function add(files, fromCamera) {
+    await dbReady;
+    let seq = 0;
+    for (const f of files) {
+      const rec = {
+        id: Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+        blob: f, patient, mime: f.type || 'application/octet-stream', ext: extOf(f),
+        takenAt: fromCamera ? Date.now() : (f.lastModified || Date.now()),
+        seq: files.length > 1 ? ++seq : 0, uploadUrl: '', offset: 0
+      };
+      const job = { rec, tries: 0 };
+      queue.push(job); render(job); await saveJob(job);
+    }
+    updPending(); pump();
+  }
+
+  // restore unfinished uploads after the app was closed
+  dbReady.then(() => tx('readonly', s => s.getAll())).then(recs => {
+    (recs || []).forEach(rec => { const job = { rec, tries: 0 }; queue.push(job); render(job); });
+    updPending(); pump();
+  });
+
+  function b64(blob) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).split(',')[1] || '');
+      r.onerror = () => rej(r.error); r.readAsDataURL(blob);
+    });
+  }
+
+  async function wake(on) {
+    try {
+      if (on && !lock && navigator.wakeLock) lock = await navigator.wakeLock.request('screen');
+      if (!on && lock) { await lock.release(); lock = null; }
+    } catch {}
+  }
+
+  async function pump() {
+    if (busy || !queue.length || !online) { if (!queue.length) wake(false); return; }
+    busy = true; wake(true);
+    const job = queue[0], r = job.rec, total = r.blob.size;
+    try {
+      if (!r.uploadUrl) {
+        setJob(job, 'מתחיל…', 0);
+        const j = await api('init', { patient: r.patient, size: total, mimeType: r.mime, ext: r.ext, takenAt: r.takenAt, seq: r.seq });
+        r.uploadUrl = j.uploadUrl; r.offset = 0; await saveJob(job);
+      }
+      while (true) {
+        const part = r.blob.slice(r.offset, Math.min(r.offset + CHUNK, total));
+        setJob(job, 'שולח ' + Math.round(r.offset / total * 100) + '%', r.offset / total);
+        const j = await api('chunk', { uploadUrl: r.uploadUrl, start: r.offset, total, data: await b64(part) });
+        if (j.done) break;
+        r.offset = j.next; await saveJob(job);
+      }
+      queue.shift(); await dropJob(job);
+      setJob(job, '✓ נשמר', 1, 'done');
+      sent++; $('count').textContent = sent + ' נשלחו';
+      if (navigator.vibrate) navigator.vibrate(30);
+      busy = false; updPending(); pump();
+    } catch (e) {
+      job.tries++;
+      if (job.tries % 4 === 0) { r.uploadUrl = ''; r.offset = 0; await saveJob(job); } // start fresh after repeated failures
+      setJob(job, 'מנסה שוב…', r.offset / total, 'err');
+      busy = false; updPending();
+      setTimeout(pump, Math.min(30000, 2000 * 2 ** Math.min(job.tries, 4)));
+    }
+  }
+
+  window.addEventListener('beforeunload', e => { if (queue.length) { e.preventDefault(); e.returnValue = ''; } });
+})();
+</script>
+</body>
+</html>
