@@ -209,7 +209,7 @@
     db: 'dt-upload',
     photoTarget: 1024 * 1024,                         // photos: about 1 MB
     photoSteps: [[3000, .85], [3000, .75], [2600, .72], [2200, .7], [1800, .65]],
-    video: { maxSide: 1280, bitrate: 3000000 },       // videos: 720p, about 22 MB per minute
+    video: { maxSide: 1920, bitrate: 8000000 },       // videos: full HD 1080p, up to about 60 MB per minute
     fields: (f, i, n) => ({ patient, ext: extOf(f), seq: n > 1 ? i + 1 : 0 }),
     initArgs: r => ({ ext: r.ext, seq: r.seq }),
     savedText: () => '✓ נשמר',
@@ -357,6 +357,7 @@
     (recs || []).forEach(rec => {
       if (rec.buf) rec.blob = new Blob([rec.buf], { type: rec.mime });
       if (!rec.blob) return;
+      if (rec.buf && (rec.mime || '').startsWith('video/')) { rec.uploadUrl = ''; rec.offset = 0; }   // its progress was not saved
       // videos queued by an older version were never compressed: do it now and restart their upload
       if (rec.compress === undefined && (rec.mime || '').startsWith('video/') && canCompress()) { rec.compress = true; rec.uploadUrl = ''; rec.offset = 0; }
       const job = { rec, tries: 0 }; queue.push(job); render(job);
@@ -401,7 +402,7 @@
         onStart: c => { job.stopShrink = c; if (job.cancelled) c(); },
         onProgress: p => { if (p > last) { last = p; still = 0; } setJob(job, 'מקטין סרטון ' + Math.round(p * 100) + '%', p * 0.999); }
       });
-      if (out.size > 0 && out.size < r.blob.size * 0.9) { r.blob = out; r.mime = 'video/mp4'; r.ext = 'mp4'; if (out.size < 30e6) r.buf = await out.arrayBuffer(); }
+      if (out.size > 0 && out.size < r.blob.size * 0.9) { r.blob = out; r.mime = 'video/mp4'; r.ext = 'mp4'; if (out.size < 120e6) r.buf = await out.arrayBuffer(); }
     } catch (e) {
       if (!job.cancelled) console.log('shrink failed', e);
       if (!job.cancelled && !e.unsupported && r.shrinkTries < 3) { clearInterval(dog); job.stopShrink = null; setJob(job, 'ממתין להקטנה', 0); return again(2000); }
@@ -438,7 +439,8 @@
         const data = await b64(r.blob.slice(r.offset, Math.min(r.offset + CHUNK, total)));
         const j = await call('chunk', { uploadUrl: r.uploadUrl, start: r.offset, total, data });
         if (j.done) break;
-        r.offset = j.next; await saveJob(job);
+        r.offset = j.next;
+        if (!(isVideo(job) && r.buf)) await saveJob(job);   // do not rewrite a big video after every part
         if (isVideo(job) && queue.some(q => !isVideo(q) && isReady(q))) {
           setJob(job, 'ממתין לתמונות', r.offset / total);
           busy = false; pump(); return;
