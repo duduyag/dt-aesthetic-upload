@@ -264,7 +264,10 @@
 
   // restore unfinished uploads after the app was closed
   dbReady.then(() => tx('readonly', s => s.getAll())).then(recs => {
-    (recs || []).forEach(rec => { const job = { rec, tries: 0 }; queue.push(job); render(job); });
+    (recs || []).forEach(rec => {
+      // videos queued by an older version were never compressed: do it now and restart their upload
+      if (rec.compress === undefined && (rec.mime || '').startsWith('video/') && canCompress()) { rec.compress = true; rec.uploadUrl = ''; rec.offset = 0; }
+      const job = { rec, tries: 0 }; queue.push(job); render(job); });
     updPending(); squeeze(); pump();
   });
 
@@ -342,9 +345,11 @@
         v.onpause = () => { if (!v.ended && rec.state === 'recording') rec.pause(); };
         v.onplay = () => { if (rec.state === 'paused') rec.resume(); };
         v.onended = () => { g.drawImage(v, 0, 0, w, h); setTimeout(() => rec.state !== 'inactive' && rec.stop(), 300); };
+        v.onerror = () => reject(new Error('video')); rec.onerror = () => reject(new Error('recorder'));
         current = { v, ac };
         const start = async () => {
-          if (ac && ac.state !== 'running') await ac.resume();
+          if (ac && ac.state !== 'running')
+            await Promise.race([ac.resume(), new Promise((_, no) => setTimeout(() => no(new Error('needs tap')), 1500))]);
           await v.play();
           if (rec.state === 'inactive') rec.start(1000);
           frame();
@@ -368,9 +373,11 @@
     }
   });
 
+  const isVideo = j => (j.rec.mime || '').startsWith('video/');
   async function pump() {
     if (!queue.length && !squeezing) wake(false);
-    const job = queue.find(j => !j.rec.compress);
+    const ready = queue.filter(j => !j.rec.compress && !(j.retryAt > Date.now()));
+    const job = ready.find(j => !isVideo(j)) || ready[0];   // photos always go before videos
     if (busy || !job || !online) return;
     busy = true; wake(true);
     const r = job.rec, total = r.blob.size;
@@ -386,6 +393,10 @@
         const j = await api('chunk', { uploadUrl: r.uploadUrl, start: r.offset, total, data: await b64(part) });
         if (j.done) break;
         r.offset = j.next; await saveJob(job);
+        if (isVideo(job) && queue.some(q => !isVideo(q) && !(q.retryAt > Date.now()))) {
+          setJob(job, 'ממתין לתמונות', r.offset / total);
+          busy = false; pump(); return;
+        }
       }
       queue.splice(queue.indexOf(job), 1); await dropJob(job);
       setJob(job, '✓ נשמר', 1, 'done');
@@ -396,9 +407,10 @@
       job.tries++;
       if (job.tries % 4 === 0) { r.uploadUrl = ''; r.offset = 0; await saveJob(job); } // start fresh after repeated failures
       setJob(job, 'מנסה שוב…', r.offset / total, 'err');
-      if (queue.length > 1) queue.push(queue.splice(queue.indexOf(job), 1)[0]);   // don't block the others
+      const wait = Math.min(30000, 2000 * 2 ** Math.min(job.tries, 4));
+      job.retryAt = Date.now() + wait;          // the others continue meanwhile
       busy = false; updPending();
-      setTimeout(pump, Math.min(30000, 2000 * 2 ** Math.min(job.tries, 4)));
+      setTimeout(pump, wait + 50); pump();
     }
   }
 
