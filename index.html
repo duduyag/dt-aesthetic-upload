@@ -115,7 +115,9 @@
 
 <script>
 (() => {
-  const CHUNK = 8 * 1024 * 1024;           // must be a multiple of 256 KB
+  const CHUNK = 4 * 1024 * 1024;           // must be a multiple of 256 KB
+  const VIDEO_MAX_SIDE = 1280;             // compressed videos: 720p
+  const VIDEO_BITRATE = 3000000;           // ~3 Mbps ≈ 22 MB per minute
   const $ = id => document.getElementById(id);
 
   // ---------- config (from setup link ?s=…&k=…) ----------
@@ -234,7 +236,7 @@
     el.append(th, meta);
     $('list').prepend(el); $('empty').style.display = 'none';
     job.el = el; job.txt = meta.querySelector('span'); job.bar = meta.querySelector('i');
-    setJob(job, 'ממתין', 0);
+    setJob(job, job.rec.compress ? 'ממתין להקטנה' : 'ממתין', 0);
   }
   function setJob(job, text, pct, cls) {
     job.txt.textContent = text + ' · ' + (job.rec.blob.size / 1048576).toFixed(1) + ' MB';
@@ -251,18 +253,19 @@
         id: Date.now() + '-' + Math.random().toString(36).slice(2, 8),
         blob: f, patient, mime: f.type || 'application/octet-stream', ext: extOf(f),
         takenAt: fromCamera ? Date.now() : (f.lastModified || Date.now()),
-        seq: files.length > 1 ? ++seq : 0, uploadUrl: '', offset: 0
+        seq: files.length > 1 ? ++seq : 0, uploadUrl: '', offset: 0,
+        compress: (f.type || '').startsWith('video/') && canCompress()
       };
       const job = { rec, tries: 0 };
       queue.push(job); render(job); await saveJob(job);
     }
-    updPending(); pump();
+    updPending(); squeeze(); pump();
   }
 
   // restore unfinished uploads after the app was closed
   dbReady.then(() => tx('readonly', s => s.getAll())).then(recs => {
     (recs || []).forEach(rec => { const job = { rec, tries: 0 }; queue.push(job); render(job); });
-    updPending(); pump();
+    updPending(); squeeze(); pump();
   });
 
   function b64(blob) {
@@ -280,10 +283,97 @@
     } catch {}
   }
 
+  // ---------- video compression (on the phone, before upload) ----------
+  function recMime() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    return ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm']
+      .find(t => MediaRecorder.isTypeSupported(t)) || '';
+  }
+  function canCompress() { return !!recMime() && !!HTMLCanvasElement.prototype.captureStream; }
+
+  let squeezing = false, current = null;
+  async function squeeze() {                       // compresses waiting videos one at a time
+    if (squeezing) return;
+    const job = queue.find(j => j.rec.compress);
+    if (!job) return;
+    squeezing = true; wake(true);
+    try {
+      const out = await compressVideo(job.rec.blob, p => setJob(job, 'מקטין סרטון ' + Math.round(p * 100) + '%', p * 0.999), job);
+      if (out && out.size > 0 && out.size < job.rec.blob.size * 0.9) {
+        const t = out.type.split(';')[0];
+        job.rec.blob = out; job.rec.mime = t; job.rec.ext = t === 'video/webm' ? 'webm' : 'mp4';
+      }
+    } catch (e) { console.log('compress failed, uploading original', e); }
+    job.rec.compress = false; await saveJob(job);
+    setJob(job, 'ממתין', 0);
+    squeezing = false; current = null;
+    squeeze(); pump();
+  }
+
+  function compressVideo(file, onProgress, job) {
+    return new Promise(async (resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const v = document.createElement('video');
+      v.playsInline = true; v.preload = 'auto'; v.src = url;
+      v.setAttribute('playsinline', '');
+      const cleanup = () => { try { URL.revokeObjectURL(url); v.removeAttribute('src'); v.load(); } catch {} };
+      try {
+        await new Promise((ok, bad) => { v.onloadedmetadata = ok; v.onerror = () => bad(new Error('video')); });
+        const scale = Math.min(1, VIDEO_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+        const w = Math.max(2, Math.round(v.videoWidth * scale / 2) * 2), h = Math.max(2, Math.round(v.videoHeight * scale / 2) * 2);
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const g = c.getContext('2d');
+        const stream = c.captureStream(30);
+        let ac = null;
+        try {   // route the sound into the recording (silently, nothing plays on the speaker)
+          ac = new (window.AudioContext || window.webkitAudioContext)();
+          const src = ac.createMediaElementSource(v), dst = ac.createMediaStreamDestination();
+          src.connect(dst); dst.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+        } catch { ac = null; v.muted = true; }
+        const rec = new MediaRecorder(stream, { mimeType: recMime(), videoBitsPerSecond: VIDEO_BITRATE, audioBitsPerSecond: 128000 });
+        const parts = []; rec.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+        rec.onstop = () => { cleanup(); if (ac) ac.close(); resolve(new Blob(parts, { type: rec.mimeType || recMime() })); };
+        const frame = () => {
+          if (v.ended) return;
+          g.drawImage(v, 0, 0, w, h);
+          if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(frame); else requestAnimationFrame(frame);
+        };
+        v.ontimeupdate = () => v.duration && onProgress(Math.min(1, v.currentTime / v.duration));
+        v.onpause = () => { if (!v.ended && rec.state === 'recording') rec.pause(); };
+        v.onplay = () => { if (rec.state === 'paused') rec.resume(); };
+        v.onended = () => { g.drawImage(v, 0, 0, w, h); setTimeout(() => rec.state !== 'inactive' && rec.stop(), 300); };
+        current = { v, ac };
+        const start = async () => {
+          if (ac && ac.state !== 'running') await ac.resume();
+          await v.play();
+          if (rec.state === 'inactive') rec.start(1000);
+          frame();
+        };
+        try { await start(); }
+        catch (e) {   // iPhone sometimes needs a tap before it lets the video play
+          setJob(job, '👆 הקש כאן כדי להקטין את הסרטון', 0);
+          job.el.onclick = async () => {
+            job.el.onclick = null;
+            try { await start(); } catch (err) { cleanup(); reject(err); }
+          };
+        }
+      } catch (e) { cleanup(); reject(e); }
+    });
+  }
+  // the phone pauses videos when the app is in the background: continue when it returns
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && current && current.v.paused && !current.v.ended) {
+      if (current.ac) current.ac.resume();
+      current.v.play().catch(() => {});
+    }
+  });
+
   async function pump() {
-    if (busy || !queue.length || !online) { if (!queue.length) wake(false); return; }
+    if (!queue.length && !squeezing) wake(false);
+    const job = queue.find(j => !j.rec.compress);
+    if (busy || !job || !online) return;
     busy = true; wake(true);
-    const job = queue[0], r = job.rec, total = r.blob.size;
+    const r = job.rec, total = r.blob.size;
     try {
       if (!r.uploadUrl) {
         setJob(job, 'מתחיל…', 0);
@@ -297,7 +387,7 @@
         if (j.done) break;
         r.offset = j.next; await saveJob(job);
       }
-      queue.shift(); await dropJob(job);
+      queue.splice(queue.indexOf(job), 1); await dropJob(job);
       setJob(job, '✓ נשמר', 1, 'done');
       sent++; $('count').textContent = sent + ' נשלחו';
       if (navigator.vibrate) navigator.vibrate(30);
@@ -306,6 +396,7 @@
       job.tries++;
       if (job.tries % 4 === 0) { r.uploadUrl = ''; r.offset = 0; await saveJob(job); } // start fresh after repeated failures
       setJob(job, 'מנסה שוב…', r.offset / total, 'err');
+      if (queue.length > 1) queue.push(queue.splice(queue.indexOf(job), 1)[0]);   // don't block the others
       busy = false; updPending();
       setTimeout(pump, Math.min(30000, 2000 * 2 ** Math.min(job.tries, 4)));
     }
