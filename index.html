@@ -53,6 +53,9 @@
   .warn { background:#3b1d1d; color:#fecaca; padding:12px; border-radius:12px; font-size:14px; margin-bottom:12px; display:none; }
   .acct { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:2px; font-size:13px; color:var(--mut); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 12px; margin-bottom:12px; }
   .acct b { color:var(--txt); font-weight:600; direction:ltr; unicode-bidi:isolate; }
+  .x { flex:none; width:42px; height:42px; border:0; border-radius:50%; background:#2e2e2e; color:#f2efe8; font-size:17px; }
+  .item.done .x, .item.off .x { display:none; } .item.off { opacity:.5; }
+  .cancelall { display:block; width:100%; margin:12px 0; padding:12px; border:1px solid #f87171; border-radius:12px; background:transparent; color:#f87171; font-size:16px; font-weight:600; }
   .hidden { display:none !important; }
   .save { width:100%; margin-top:12px; padding:13px; border:0; border-radius:12px; background:var(--gold); color:#1a1408; font-size:17px; font-weight:600; }
 </style>
@@ -109,6 +112,7 @@
   <input id="pick" type="file" accept="image/*,video/*" multiple>
 
   <div class="stats"><span id="count">0 נשלחו</span><span id="pending"></span></div>
+  <button class="cancelall hidden" id="cancelAll" type="button"></button>
   <div class="list" id="list"></div>
   <div class="msg" id="empty">התמונות והסרטונים נשמרים ב-Google Drive בתיקיית המטופל/ת.</div>
 </div>
@@ -116,9 +120,6 @@
 <script>
 (() => {
   const CHUNK = 4 * 1024 * 1024;           // must be a multiple of 256 KB
-  const PHOTO_TARGET = 1024 * 1024;        // photos are shrunk to about 1 MB
-  const VIDEO_MAX_SIDE = 1280;             // compressed videos: 720p
-  const VIDEO_BITRATE = 3000000;           // ~3 Mbps ≈ 22 MB per minute
   const $ = id => document.getElementById(id);
 
   // ---------- config (from setup link ?s=…&k=…) ----------
@@ -130,8 +131,8 @@
   function warn(t) { $('warn').textContent = t || ''; $('warn').style.display = t ? 'block' : 'none'; }
   function setStatus(cls, txt) { $('status').className = 'pill ' + cls; $('statusTxt').textContent = txt; }
 
-  async function api(action, extra = {}) {
-    const r = await fetch(S, { method: 'POST', body: JSON.stringify(Object.assign({ action, key: K }, extra)) });
+  async function api(action, extra = {}, signal) {
+    const r = await fetch(S, { method: 'POST', signal, body: JSON.stringify(Object.assign({ action, key: K }, extra)) });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'error');
     return j;
@@ -197,60 +198,93 @@
   $('photoBtn').onclick = () => $('camPhoto').click();
   $('videoBtn').onclick = () => $('camVideo').click();
   $('libBtn').onclick = () => $('pick').click();
-  for (const id of ['camPhoto', 'camVideo', 'pick'])
-    $(id).onchange = async e => {
-      const input = e.target;
-      try { await add([...input.files], id !== 'pick'); } finally { input.value = ''; }   // iPhone may drop the files once cleared
-    };
 
-  // ---------- persistent queue (IndexedDB) ----------
+  // ---------- settings of this app for the engine below ----------
+  const extOf = file => {
+    const m = (file.name || '').match(/\.([a-z0-9]{2,5})$/i), t = file.type || '';
+    return m ? m[1].toLowerCase()
+      : ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'video/quicktime': 'mov', 'video/mp4': 'mp4' })[t] || (t.split('/')[1] || 'bin');
+  };
+  const APP = {
+    db: 'dt-upload',
+    photoTarget: 1024 * 1024,                         // photos: about 1 MB
+    photoSteps: [[3000, .85], [3000, .75], [2600, .72], [2200, .7], [1800, .65]],
+    video: { maxSide: 1280, bitrate: 3000000 },       // videos: 720p, about 22 MB per minute
+    fields: (f, i, n) => ({ patient, ext: extOf(f), seq: n > 1 ? i + 1 : 0 }),
+    initArgs: r => ({ ext: r.ext, seq: r.seq }),
+    savedText: () => '✓ נשמר',
+    onSent: n => { $('count').textContent = n + ' נשלחו'; }
+  };
+  onPick($('camPhoto'), true); onPick($('camVideo'), true); onPick($('pick'), false);
+
+  // ================= upload engine (the same code in the DT and AST apps) =================
   let db;
   const dbReady = new Promise(res => {
-    const r = indexedDB.open('dt-upload', 1);
+    const r = indexedDB.open(APP.db, 1);
     r.onupgradeneeded = () => r.result.createObjectStore('jobs', { keyPath: 'id' });
     r.onsuccess = () => { db = r.result; res(); };
     r.onerror = () => res();
   });
   const tx = (mode, fn) => new Promise(res => {
     if (!db) return res();
-    const t = db.transaction('jobs', mode); const s = t.objectStore('jobs');
-    const out = fn(s); t.oncomplete = () => res(out && out.result); t.onerror = () => res();
+    const t = db.transaction('jobs', mode), out = fn(t.objectStore('jobs'));
+    t.oncomplete = () => res(out && out.result); t.onerror = t.onabort = () => res();
   });
-  const saveJob = j => tx('readwrite', s => s.put(j.rec.buf ? Object.assign({}, j.rec, { blob: null }) : j.rec));
+  // file contents are kept as plain bytes: iPhone can lose access to a stored file reference
+  const saveJob = j => j.cancelled ? Promise.resolve()
+    : tx('readwrite', s => s.put(j.rec.buf ? Object.assign({}, j.rec, { blob: null }) : j.rec));
   const dropJob = j => tx('readwrite', s => s.delete(j.rec.id));
 
   const queue = []; let busy = false, sent = 0, lock = null;
-
-  function extOf(file) {
-    const m = (file.name || '').match(/\.([a-z0-9]{2,5})$/i);
-    if (m) return m[1].toLowerCase();
-    const t = file.type || '';
-    return ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'video/quicktime': 'mov', 'video/mp4': 'mp4' })[t] || (t.split('/')[1] || 'bin');
-  }
+  const isPhoto = j => (j.rec.mime || '').startsWith('image/');
+  const isVideo = j => (j.rec.mime || '').startsWith('video/');
 
   function render(job) {
-    const el = document.createElement('div'); el.className = 'item';
-    const isVid = (job.rec.mime || '').startsWith('video/');
-    let th;
-    if (isVid) { th = document.createElement('div'); th.className = 'thumb'; th.textContent = '🎬'; }
-    else { th = document.createElement('img'); th.className = 'thumb'; th.src = URL.createObjectURL(job.rec.blob); }
+    const el = document.createElement($('list').tagName === 'UL' ? 'li' : 'div');
+    const th = document.createElement(isPhoto(job) ? 'img' : 'div'); th.className = 'thumb';
+    if (!isPhoto(job)) th.textContent = isVideo(job) ? '🎬' : '📄';
+    else { th.alt = ''; if (job.rec.buf) th.src = URL.createObjectURL(job.rec.blob); }
     const meta = document.createElement('div'); meta.className = 'meta';
-    meta.innerHTML = `<b></b><span></span><div class="bar"><i></i></div>`;
-    meta.querySelector('b').textContent = job.rec.patient;
-    el.append(th, meta);
-    $('list').prepend(el); $('empty').style.display = 'none';
+    meta.innerHTML = '<b></b><span></span><div class="bar"><i></i></div>';
+    meta.querySelector('b').textContent = job.rec.patient || '(ללא שם)';
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕';
+    x.setAttribute('aria-label', 'בטל קובץ זה'); x.onclick = () => cancelJob(job);
+    el.append(th, meta, x); $('list').prepend(el);
+    if ($('empty')) $('empty').style.display = 'none';
     job.el = el; job.txt = meta.querySelector('span'); job.bar = meta.querySelector('i');
     setJob(job, job.rec.compress ? 'ממתין להקטנה' : 'ממתין', 0);
   }
   function setJob(job, text, pct, cls) {
+    if (job.cancelled) return;
     job.txt.textContent = text + ' · ' + (job.rec.blob.size / 1048576).toFixed(1) + ' MB';
     job.bar.style.width = Math.round(pct * 100) + '%';
     job.el.className = 'item' + (cls ? ' ' + cls : '');
   }
-  function updPending() { $('pending').textContent = queue.length ? queue.length + ' בהמתנה' : ''; }
+  function updPending() {
+    if ($('pending')) $('pending').textContent = queue.length ? queue.length + ' בהמתנה' : '';
+    $('cancelAll').classList.toggle('hidden', !queue.length);
+    $('cancelAll').textContent = queue.length > 1 ? 'בטל את כל ההעלאות (' + queue.length + ')' : 'בטל את ההעלאה';
+  }
 
-  // ---------- photos: read right away and shrink to ~1 MB ----------
-  const isPhoto = j => (j.rec.mime || '').startsWith('image/');
+  // ---------- cancelling ----------
+  function cancelJob(job) {
+    if (job.cancelled || job.finished) return;
+    job.cancelled = true;                                   // stops saving, shrinking and sending of this file
+    const i = queue.indexOf(job); if (i >= 0) queue.splice(i, 1);
+    if (job.net) job.net.abort();
+    if (job.stopShrink) job.stopShrink();
+    dropJob(job);
+    job.txt.textContent = 'בוטל'; job.bar.style.width = '0'; job.el.className = 'item off';
+    setTimeout(() => job.el.remove(), 1200);
+    updPending(); pump();
+  }
+  $('cancelAll').onclick = () => {
+    const n = queue.length;
+    if (!n || !confirm(n > 1 ? 'לבטל את כל ' + n + ' הקבצים שעוד לא עלו?' : 'לבטל את הקובץ שעוד לא עלה?')) return;
+    [...queue].forEach(cancelJob);
+  };
+
+  // ---------- read files right away; photos are also shrunk ----------
   const unreadable = () => Object.assign(new Error('הקובץ לא נקרא'), { unreadable: true });
   async function readBytes(blob) {
     try { return await blob.arrayBuffer(); } catch {}
@@ -262,22 +296,25 @@
     try {
       await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error('decode')); img.src = url; });
       let out = null;
-      for (const [side, q] of [[3000, .85], [3000, .75], [2600, .72], [2200, .7], [1800, .65]]) {
+      for (const [side, q] of APP.photoSteps) {
         const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
         c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
         const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
         g.drawImage(img, 0, 0, c.width, c.height);
         out = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
         if (!out) throw new Error('encode');
-        if (out.size <= PHOTO_TARGET * 1.1) break;
+        if (out.size <= APP.photoTarget * 1.1) break;
       }
       return out;
     } finally { URL.revokeObjectURL(url); c.width = c.height = 0; img.removeAttribute('src'); }
   }
-  async function prepPhoto(job) {
+  const needsPrep = j => !j.rec.buf && !isVideo(j) && j.rec.blob.size < 60e6;
+  async function prep(job) {
     const r = job.rec;
     let out = null;
-    if (r.blob.size > PHOTO_TARGET * 1.1) { try { out = await shrinkPhoto(r.blob); } catch {} }
+    setJob(job, isPhoto(job) ? 'מקטין תמונה' : 'קורא קובץ', 0);
+    if (APP.beforePrep) await APP.beforePrep(r);
+    if (isPhoto(job) && r.blob.size > APP.photoTarget * 1.1) { try { out = await shrinkPhoto(r.blob); } catch {} }
     if (out && out.size < r.blob.size) { r.buf = await readBytes(out); r.mime = 'image/jpeg'; r.ext = 'jpg'; }
     else r.buf = await readBytes(r.blob);          // small already, or this phone cannot decode it: keep as is
     r.blob = new Blob([r.buf], { type: r.mime }); r.uploadUrl = ''; r.offset = 0;
@@ -286,44 +323,52 @@
 
   async function add(files, fromCamera) {
     await dbReady;
-    let seq = 0;
-    for (const f of files) {
-      const rec = {
+    const jobs = files.map((f, i) => {
+      const rec = Object.assign({
         id: Date.now() + '-' + Math.random().toString(36).slice(2, 8),
-        blob: f, patient, mime: f.type || 'application/octet-stream', ext: extOf(f),
-        takenAt: fromCamera ? Date.now() : (f.lastModified || Date.now()),
-        seq: files.length > 1 ? ++seq : 0, uploadUrl: '', offset: 0,
+        blob: f, mime: f.type || 'application/octet-stream',
+        takenAt: fromCamera ? Date.now() : (f.lastModified || Date.now()), uploadUrl: '', offset: 0,
         compress: (f.type || '').startsWith('video/') && canCompress()
-      };
-      const job = { rec, tries: 0 };
-      render(job);
-      if (isPhoto(job)) {
-        setJob(job, 'מקטין תמונה', 0);
-        try { await prepPhoto(job); } catch (e) { console.log('prep failed, will retry', e); }
+      }, APP.fields(f, i, files.length));
+      const job = { rec, tries: 0, prepping: true };
+      render(job); queue.push(job); return job;
+    });
+    updPending();
+    for (const job of jobs) {
+      if (job.cancelled) continue;
+      if (needsPrep(job)) {
+        try { await prep(job); } catch (e) { console.log('prep failed, will retry', e); }
         setJob(job, 'ממתין', 0);
       }
-      queue.push(job); await saveJob(job); updPending(); pump();
+      job.prepping = false; await saveJob(job); squeeze(); pump();
     }
-    updPending(); squeeze(); pump();
+  }
+  function onPick(input, fromCamera) {
+    input.onchange = async () => {
+      const turn = input.turn = (input.turn || 0) + 1;
+      if (APP.beforeAdd) APP.beforeAdd();
+      try { await add([...input.files], fromCamera); }
+      finally { if (input.turn === turn) input.value = ''; }   // only now: iPhone may drop the files once cleared
+    };
   }
 
   // restore unfinished uploads after the app was closed
   dbReady.then(() => tx('readonly', s => s.getAll())).then(recs => {
     (recs || []).forEach(rec => {
       if (rec.buf) rec.blob = new Blob([rec.buf], { type: rec.mime });
+      if (!rec.blob) return;
       // videos queued by an older version were never compressed: do it now and restart their upload
       if (rec.compress === undefined && (rec.mime || '').startsWith('video/') && canCompress()) { rec.compress = true; rec.uploadUrl = ''; rec.offset = 0; }
-      const job = { rec, tries: 0 }; queue.push(job); render(job); });
+      const job = { rec, tries: 0 }; queue.push(job); render(job);
+    });
     updPending(); squeeze(); pump();
   });
 
-  function b64(blob) {
-    return new Promise((res, rej) => {
-      const r = new FileReader();
-      r.onload = () => res(String(r.result).split(',')[1] || '');
-      r.onerror = () => rej(r.error); r.readAsDataURL(blob);
-    });
-  }
+  const b64 = blob => new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1] || '');
+    r.onerror = () => rej(unreadable()); r.readAsDataURL(blob);
+  });
 
   async function wake(on) {
     try {
@@ -333,12 +378,12 @@
   }
 
   // ---------- video compression (on the phone, before upload; no playback, so no tap is needed) ----------
-  function canCompress() { return !!(window.VideoEncoder && window.VideoDecoder); }
+  function canCompress() { return !!(APP.video && window.VideoEncoder && window.VideoDecoder); }
 
   let squeezing = false;
   async function squeeze() {                       // compresses waiting videos one at a time
     if (squeezing || document.hidden) return;
-    const job = queue.find(j => j.rec.compress);
+    const job = queue.find(j => j.rec.compress && !j.prepping);
     if (!job) return;
     squeezing = true; wake(true);
     const r = job.rec, again = ms => { squeezing = false; setTimeout(squeeze, ms); };
@@ -347,20 +392,22 @@
     try { lib = await import('./video-shrink.js'); }
     catch { setJob(job, 'ממתין להקטנה', 0); return again(10000); }   // no network yet
     r.shrinkTries = (r.shrinkTries || 0) + 1; await saveJob(job);     // saved first, so a crash cannot loop forever
-    let cancel = null, last = 0, still = 0;
-    const dog = setInterval(() => { if (!document.hidden && ++still > 45 && cancel) cancel(); }, 1000);
+    if (job.cancelled) return again(0);
+    let last = 0, still = 0;
+    const dog = setInterval(() => { if (!document.hidden && ++still > 45 && job.stopShrink) job.stopShrink(); }, 1000);
     try {
       const out = await lib.shrink(r.blob, {
-        maxSide: VIDEO_MAX_SIDE, bitrate: VIDEO_BITRATE, onStart: c => cancel = c,
+        maxSide: APP.video.maxSide, bitrate: APP.video.bitrate,
+        onStart: c => { job.stopShrink = c; if (job.cancelled) c(); },
         onProgress: p => { if (p > last) { last = p; still = 0; } setJob(job, 'מקטין סרטון ' + Math.round(p * 100) + '%', p * 0.999); }
       });
       if (out.size > 0 && out.size < r.blob.size * 0.9) { r.blob = out; r.mime = 'video/mp4'; r.ext = 'mp4'; if (out.size < 30e6) r.buf = await out.arrayBuffer(); }
     } catch (e) {
-      console.log('shrink failed', e);
-      if (!e.unsupported && r.shrinkTries < 3) { clearInterval(dog); setJob(job, 'ממתין להקטנה', 0); return again(2000); }
+      if (!job.cancelled) console.log('shrink failed', e);
+      if (!job.cancelled && !e.unsupported && r.shrinkTries < 3) { clearInterval(dog); job.stopShrink = null; setJob(job, 'ממתין להקטנה', 0); return again(2000); }
       // otherwise the original video is uploaded as it is
     }
-    clearInterval(dog);
+    clearInterval(dog); job.stopShrink = null;
     r.compress = false; await saveJob(job);
     setJob(job, 'ממתין', 0);
     squeezing = false;
@@ -368,48 +415,53 @@
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) squeeze(); });
 
-  const isVideo = j => (j.rec.mime || '').startsWith('video/');
+  // ---------- sending ----------
+  const isReady = j => !j.prepping && !j.rec.compress && !(j.retryAt > Date.now()) && (!APP.ready || APP.ready(j));
   async function pump() {
     if (!queue.length && !squeezing) wake(false);
-    const ready = queue.filter(j => !j.rec.compress && !(j.retryAt > Date.now()));
-    const job = ready.find(j => !isVideo(j)) || ready[0];   // photos always go before videos
-    if (busy || !job || !online) return;
+    if (busy || !online) return;
+    const ready = queue.filter(isReady), job = ready.find(j => !isVideo(j)) || ready[0];   // photos always go before videos
+    if (!job) return;
     busy = true; wake(true);
-    const r = job.rec; let total = r.blob.size;
+    const r = job.rec, stop = () => { if (job.cancelled) throw new Error('cancelled'); };
+    const call = async (action, body) => { stop(); job.net = new AbortController(); const j = await api(action, body, job.net.signal); stop(); return j; };
     try {
-      if (isPhoto(job) && !r.buf) { setJob(job, 'מקטין תמונה', 0); await prepPhoto(job); total = r.blob.size; await saveJob(job); }
+      if (needsPrep(job)) { await prep(job); await saveJob(job); }
+      const total = r.blob.size;
       if (!r.uploadUrl) {
         setJob(job, 'מתחיל…', 0);
-        const j = await api('init', { patient: r.patient, size: total, mimeType: r.mime, ext: r.ext, takenAt: r.takenAt, seq: r.seq });
-        r.uploadUrl = j.uploadUrl; r.offset = 0; await saveJob(job);
+        const j = await call('init', Object.assign({ patient: r.patient, size: total, mimeType: r.mime, takenAt: r.takenAt }, APP.initArgs(r)));
+        r.uploadUrl = j.uploadUrl; r.offset = 0; r.folder = j.folder; await saveJob(job);
       }
       while (true) {
-        const part = r.blob.slice(r.offset, Math.min(r.offset + CHUNK, total));
-        setJob(job, 'שולח ' + Math.round(r.offset / total * 100) + '%', r.offset / total);
-        const j = await api('chunk', { uploadUrl: r.uploadUrl, start: r.offset, total, data: await b64(part).catch(() => { throw unreadable(); }) });
+        setJob(job, 'מעלה ' + Math.round(r.offset / total * 100) + '%', r.offset / total);
+        const data = await b64(r.blob.slice(r.offset, Math.min(r.offset + CHUNK, total)));
+        const j = await call('chunk', { uploadUrl: r.uploadUrl, start: r.offset, total, data });
         if (j.done) break;
         r.offset = j.next; await saveJob(job);
-        if (isVideo(job) && queue.some(q => !isVideo(q) && !(q.retryAt > Date.now()))) {
+        if (isVideo(job) && queue.some(q => !isVideo(q) && isReady(q))) {
           setJob(job, 'ממתין לתמונות', r.offset / total);
           busy = false; pump(); return;
         }
       }
+      job.finished = true;
       queue.splice(queue.indexOf(job), 1); await dropJob(job);
-      setJob(job, '✓ נשמר', 1, 'done');
-      sent++; $('count').textContent = sent + ' נשלחו';
+      setJob(job, APP.savedText(r), 1, 'done');
+      sent++; APP.onSent(sent);
       if (navigator.vibrate) navigator.vibrate(30);
       busy = false; updPending(); pump();
     } catch (e) {
+      if (job.cancelled) { busy = false; pump(); return; }
       job.tries++;
       if (job.tries % 4 === 0) { r.uploadUrl = ''; r.offset = 0; await saveJob(job); } // start fresh after repeated failures
       if (e.unreadable && (job.readFails = (job.readFails || 0) + 1) >= 3) {   // retrying cannot help: say so and move on
-        queue.splice(queue.indexOf(job), 1);
         r.deadOpens = (r.deadOpens || 0) + 1;
+        const i = queue.indexOf(job); if (i >= 0) queue.splice(i, 1);
         if (r.deadOpens >= 3) await dropJob(job); else await saveJob(job);
-        job.txt.textContent = '❌ האייפון לא מאפשר לקרוא את הקובץ - בחר אותו שוב מהגלריה';
-        job.el.className = 'item err'; busy = false; updPending(); pump(); return;
+        if (!job.cancelled) { job.txt.textContent = '❌ הטלפון לא מאפשר לקרוא את הקובץ - בחר אותו שוב מהגלריה'; job.el.className = 'item err'; }
+        busy = false; updPending(); pump(); return;
       }
-      setJob(job, 'מנסה שוב (' + String(e.message || e).slice(0, 60) + ')', r.offset / total, 'err');
+      setJob(job, 'מנסה שוב (' + String(e.message || e).slice(0, 60) + ')', r.offset / r.blob.size, 'err');
       const wait = Math.min(30000, 2000 * 2 ** Math.min(job.tries, 4));
       job.retryAt = Date.now() + wait;          // the others continue meanwhile
       busy = false; updPending();
